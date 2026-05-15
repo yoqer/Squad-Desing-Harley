@@ -32,7 +32,7 @@ import {
   spawnEnvForAgent,
 } from './agents.js';
 import { migrateLegacyDataDirSync } from './legacy-data-migrator.js';
-import { findSkillById, listSkills, splitDerivedSkillId } from './skills.js';
+import { findSkillById, listSkills, splitDerivedSkillId, type SkillInfo } from './skills.js';
 import { validateLinkedDirs } from './linked-dirs.js';
 import { installFromTarget, uninstallById, sanitizeRepoName } from './library-install.js';
 import { buildWindowsFolderDialogCommand, parseFolderDialogStdout } from './native-folder-dialog.js';
@@ -640,11 +640,70 @@ export function validateCodexGeneratedImagesDir(
   }
 }
 
+/**
+ * Resolve ad-hoc (@-mention) skill ids to their on-disk directories.
+ *
+ * Returns an array of `{ id, dir }` pairs, one per unique resolved skill,
+ * deduplicated by resolved directory path so that aliases pointing to the
+ * same folder do not double-stage.
+ *
+ * Exported so daemon tests can exercise the full
+ * skillIds → resolved dirs chain without spinning up an HTTP server.
+ */
+export function collectAdHocSkillDirs(
+  skillIds: unknown,
+  effectiveSkillId: string | null | undefined,
+  allSkills: SkillInfo[],
+): Array<{ id: string; dir: string }> {
+  const ids = Array.isArray(skillIds)
+    ? skillIds
+        .map((s: unknown) => (typeof s === 'string' ? s.trim() : ''))
+        .filter(Boolean)
+        .filter((id: string) => id !== effectiveSkillId)
+    : [];
+  if (ids.length === 0) return [];
+
+  const seenId = new Set(effectiveSkillId ? [effectiveSkillId] : []);
+  // Seed seenDir with the active skill's resolved dir so an alias in
+  // skillIds that resolves to the same directory is also excluded.
+  const seenDir = new Set<string>();
+  if (effectiveSkillId) {
+    const active = findSkillById(allSkills, effectiveSkillId);
+    if (active?.dir) seenDir.add(active.dir);
+  }
+  const result: Array<{ id: string; dir: string }> = [];
+
+  for (const id of ids) {
+    if (seenId.has(id)) continue;
+    seenId.add(id);
+    const skill = findSkillById(allSkills, id);
+    if (!skill?.dir) continue;
+    if (seenDir.has(skill.dir)) continue;
+    seenDir.add(skill.dir);
+    result.push({ id: skill.id, dir: skill.dir });
+  }
+
+  return result;
+}
+
+/**
+ * Derive `skillMode` from a single ad-hoc @-mention skill when no project
+ * skill is active. Returns `undefined` for multi-skill or empty cases.
+ */
+export function resolveAdHocSkillMode(
+  resolved: Array<{ id: string; dir: string }>,
+  allSkills: SkillInfo[],
+): string | undefined {
+  if (resolved.length !== 1) return undefined;
+  return findSkillById(allSkills, resolved[0].id)?.mode;
+}
+
 export function resolveChatExtraAllowedDirs({
   agentId,
   skillsDir,
   designSystemsDir,
   linkedDirs = [],
+  adHocSkillDirs = [],
   codexGeneratedImagesDir,
   existsSync = fs.existsSync,
 }: {
@@ -652,17 +711,26 @@ export function resolveChatExtraAllowedDirs({
   skillsDir?: string | null;
   designSystemsDir?: string | null;
   linkedDirs?: Array<string | null | undefined>;
+  /**
+   * Ad-hoc (@-mention) skill directories. Always reachable regardless of
+   * agentId because the user explicitly summoned the skill for this turn;
+   * the Codex branch below would otherwise drop them along with the rest
+   * of `linkedDirs`, leaving user-installed ad-hoc skill side files
+   * unreadable on projectless Codex runs.
+   */
+  adHocSkillDirs?: Array<string | null | undefined>;
   codexGeneratedImagesDir?: string | null;
   existsSync?: (path: string) => boolean;
 }): string[] {
   const isCodex =
     typeof agentId === 'string' && agentId.trim().toLowerCase() === 'codex';
   const candidates = isCodex
-    ? [codexGeneratedImagesDir]
+    ? [codexGeneratedImagesDir, ...(Array.isArray(adHocSkillDirs) ? adHocSkillDirs : [])]
     : [
         skillsDir,
         designSystemsDir,
         ...(Array.isArray(linkedDirs) ? linkedDirs : []),
+        ...(Array.isArray(adHocSkillDirs) ? adHocSkillDirs : []),
       ];
   return Array.from(
     new Set(
@@ -3124,6 +3192,7 @@ export async function startServer({
     agentId,
     projectId,
     skillId,
+    skillIds,
     designSystemId,
     streamFormat,
     connectedExternalMcp,
@@ -3166,6 +3235,43 @@ export async function startServer({
         skillCritiquePolicy = skill.critiquePolicy;
         if (Array.isArray(skill.craftRequires))
           skillCraftRequires = skill.craftRequires;
+      }
+    }
+
+    // Per-turn skills picked via the composer's @-mention popover. They
+    // never persist on the project — we just append their bodies after the
+    // primary skill so the agent sees one combined block this turn.
+    let adHocSkillDirs: Array<{ id: string; dir: string }> = [];
+    if (Array.isArray(skillIds) && skillIds.length > 0) {
+      const allSkills = await listAllSkillLikeEntries();
+      const resolved = collectAdHocSkillDirs(skillIds, effectiveSkillId, allSkills);
+      adHocSkillDirs = resolved;
+
+      const blocks = [];
+      const baseBody = skillBody && skillBody.trim().length > 0 ? skillBody : '';
+      for (const { id, dir: _dir } of resolved) {
+        const extra = findSkillById(allSkills, id);
+        if (!extra) continue;
+        if (Array.isArray(extra.craftRequires)) {
+          for (const c of extra.craftRequires) {
+            if (!skillCraftRequires.includes(c)) skillCraftRequires.push(c);
+          }
+        }
+        blocks.push(
+          `\n\n---\n\n## Composed skill — ${extra.name || id}\n\n${(extra.body || '').trim()}`
+        );
+      }
+      if (blocks.length > 0) {
+        skillBody = baseBody + blocks.join('');
+        if (!skillName) {
+          skillName = resolved.length === 1
+            ? findSkillById(allSkills, resolved[0].id)?.name ?? null
+            : 'composed';
+        }
+        // When no project skill is active, propagate the single ad-hoc skill's mode
+        if (!skillMode) {
+          skillMode = resolveAdHocSkillMode(resolved, allSkills);
+        }
       }
     }
 
@@ -3376,7 +3482,7 @@ export async function startServer({
     // `listSkills()` scan in `startChatRun`. critiqueShouldRun threads
     // the same panel-eligibility decision down to the spawn-path
     // orchestrator gate so prompt and orchestrator stay in lockstep.
-    return { prompt, activeSkillDir, critiqueShouldRun };
+    return { prompt, activeSkillDir, critiqueShouldRun, adHocSkillDirs };
   };
 
   const startChatRun = async (chatBody, run) => {
@@ -3393,6 +3499,7 @@ export async function startServer({
       assistantMessageId,
       clientRequestId,
       skillId,
+      skillIds,
       designSystemId,
       attachments = [],
       commentAttachments = [],
@@ -3621,11 +3728,12 @@ export async function startServer({
       .filter((s) => typeof oauthTokensForSpawn[s.id] === 'string')
       .map((s) => ({ id: s.id, label: s.label }));
 
-    const { prompt: daemonSystemPrompt, activeSkillDir, critiqueShouldRun } =
+    const { prompt: daemonSystemPrompt, activeSkillDir, critiqueShouldRun, adHocSkillDirs } =
       await composeDaemonSystemPrompt({
         agentId,
         projectId,
         skillId,
+        skillIds,
         designSystemId,
         streamFormat: def?.streamFormat ?? 'plain',
         connectedExternalMcp,
@@ -3671,6 +3779,47 @@ export async function startServer({
         );
       }
     }
+    // Stage each ad-hoc (@-mention) skill directory so its side files
+    // (assets/, references/, example.html) are reachable via cwd-relative
+    // paths, just like the project-level activeSkillDir above. The folder
+    // name MUST be path.basename(dir) to match the preamble emitted by
+    // withSkillRootPreamble() in skills.ts, which advertises
+    // `.od-skills/${path.basename(dir)}/...` to the agent.
+    //
+    // `collectAdHocSkillDirs()` already dedupes by resolved dir, but
+    // basenames can still collide across roots (e.g. a bundled
+    // `skills/my-skill` and a user `.od/skills/my-skill` resolve to
+    // different dirs). Staging the same `.od-skills/<folder>/` slot
+    // twice would overwrite the first skill's side files mid-run, so
+    // track seen basenames here and warn-skip subsequent collisions.
+    // The skipped skill is still reachable via absolute paths from the
+    // preamble, just not via the cwd-relative alias.
+    if (cwd && adHocSkillDirs.length > 0) {
+      const seenBasenames = new Set<string>();
+      if (activeSkillDir) seenBasenames.add(path.basename(activeSkillDir));
+      for (const { dir, id } of adHocSkillDirs) {
+        if (dir === activeSkillDir) continue;
+        const folder = path.basename(dir);
+        if (seenBasenames.has(folder)) {
+          console.warn(
+            `[od] ad-hoc skill-stage skipped: \`@${id}\` collides with another staged skill at .od-skills/${folder}/; falling back to absolute paths`,
+          );
+          continue;
+        }
+        seenBasenames.add(folder);
+        const result = await stageActiveSkill(
+          cwd,
+          folder,
+          dir,
+          (msg) => console.warn(msg),
+        );
+        if (!result.staged) {
+          console.warn(
+            `[od] ad-hoc skill-stage skipped: ${result.reason ?? 'unknown reason'}; falling back to absolute paths`,
+          );
+        }
+      }
+    }
     // Resolve the agent's effective working directory once and use it
     // everywhere the agent could read it (buildArgs runtimeContext, spawn
     // cwd, ACP session new). Falling back to PROJECT_ROOT — rather than
@@ -3696,6 +3845,13 @@ export async function startServer({
       skillsDir: SKILLS_DIR,
       designSystemsDir: DESIGN_SYSTEMS_DIR,
       linkedDirs,
+      // Pass ad-hoc skill dirs through the dedicated channel so they
+      // remain reachable on Codex runs (whose branch in
+      // `resolveChatExtraAllowedDirs` drops `linkedDirs` entirely) and
+      // on projectless runs (where `cwd` is null, the stage loop above
+      // is skipped, and the agent must reach side files via absolute
+      // paths under `extraAllowedDirs`).
+      adHocSkillDirs: adHocSkillDirs.map((r) => r.dir),
       codexGeneratedImagesDir,
     });
     const codexImagegenOverride = resolveGrantedCodexImagegenOverride({
