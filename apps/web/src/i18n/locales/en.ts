@@ -663,6 +663,7 @@ export const en: Dict = {
   'chat.comments.updateSend': 'Update & send',
   'chat.comments.removeAttachment': 'Remove comment attachment',
   'chat.comments.removeAttachmentAria': 'Remove comment attachment for {name}',
+  'chat.comments.removePodMember': 'Remove captured component',
   'chat.comments.comment': 'Comment',
   'chat.comments.sendToChat': 'Send to chat',
   'chat.comments.sending': 'Sending…',

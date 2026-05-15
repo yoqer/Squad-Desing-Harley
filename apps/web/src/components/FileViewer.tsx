@@ -81,6 +81,7 @@ import { PreviewDrawOverlay, type PreviewDrawMode } from './PreviewDrawOverlay';
 import {
   buildBoardCommentAttachments,
   commentsToAttachments,
+  buildPodAggregateFields,
   liveSnapshotForComment,
   overlayBoundsFromSnapshot,
   selectionKindLabel,
@@ -1834,6 +1835,7 @@ function BoardComposerPopover({
   onDraft,
   onAddDraft,
   onRemoveQueuedNote,
+  onRemovePodMember,
   onClose,
   onSaveComment,
   onSendBatch,
@@ -1848,6 +1850,7 @@ function BoardComposerPopover({
   onDraft: (value: string) => void;
   onAddDraft: () => void;
   onRemoveQueuedNote: (index: number) => void;
+  onRemovePodMember: (elementId: string) => void;
   onClose: () => void;
   onSaveComment: () => void | Promise<void>;
   onSendBatch: () => void | Promise<void>;
@@ -1901,9 +1904,18 @@ function BoardComposerPopover({
         <div className="board-pod-summary">
           <strong>{t('chat.comments.capturedItems', { n: target.memberCount || podMembers.length })}</strong>
           <div className="board-pod-members">
-            {podMembers.slice(0, 6).map((member) => (
+            {podMembers.map((member) => (
               <span key={member.elementId} className="board-pod-chip">
                 {summarizeMember(member)}
+                <button
+                  type="button"
+                  className="board-pod-chip-remove"
+                  title={t('chat.comments.removePodMember')}
+                  aria-label={t('chat.comments.removePodMember')}
+                  onClick={() => onRemovePodMember(member.elementId)}
+                >
+                  <Icon name="close" size={10} />
+                </button>
               </span>
             ))}
           </div>
@@ -3020,23 +3032,6 @@ function buildPodSnapshot(input: {
   const refined = pruneContainerSelections(intersected);
   const selected = refined.length > 0 ? refined : intersected;
   if (selected.length === 0) return null;
-  const bounds = selected.reduce(
-    (acc, snapshot) => {
-      const rect = snapshot.position;
-      return {
-        left: Math.min(acc.left, rect.x),
-        top: Math.min(acc.top, rect.y),
-        right: Math.max(acc.right, rect.x + rect.width),
-        bottom: Math.max(acc.bottom, rect.y + rect.height),
-      };
-    },
-    {
-      left: Number.POSITIVE_INFINITY,
-      top: Number.POSITIVE_INFINITY,
-      right: Number.NEGATIVE_INFINITY,
-      bottom: Number.NEGATIVE_INFINITY,
-    },
-  );
   const podMembers: PreviewCommentMember[] = selected.map((snapshot) => ({
     elementId: snapshot.elementId,
     selector: snapshot.selector,
@@ -3045,37 +3040,16 @@ function buildPodSnapshot(input: {
     position: snapshot.position,
     htmlHint: snapshot.htmlHint,
   }));
-  const summary = selected
-    .slice(0, 3)
-    .map((snapshot) => summarizeSnapshot(snapshot))
-    .join(' · ');
-  const htmlHint = selected
-    .slice(0, 4)
-    .map((snapshot) => snapshot.htmlHint)
-    .filter(Boolean)
-    .join(' ');
-  const combinedSelector = selected
-    .slice(0, 8)
-    .map((snapshot) => snapshot.selector)
-    .filter(Boolean)
-    .join(', ');
+  const aggregate = buildPodAggregateFields({
+    members: selected,
+    fallbackLabelCount: intersected.length,
+    textMembers: intersected,
+  });
+  if (!aggregate) return null;
   return {
     filePath: input.filePath,
     elementId: `pod-${Date.now()}`,
-    selector: combinedSelector || 'body *',
-    label: summary || `Pod of ${intersected.length} items`,
-    text: intersected
-      .slice(0, 4)
-      .map((snapshot) => snapshot.text)
-      .filter(Boolean)
-      .join(' · '),
-    position: {
-      x: Math.round(bounds.left),
-      y: Math.round(bounds.top),
-      width: Math.max(1, Math.round(bounds.right - bounds.left)),
-      height: Math.max(1, Math.round(bounds.bottom - bounds.top)),
-    },
-    htmlHint: htmlHint.slice(0, 180),
+    ...aggregate,
     selectionKind: 'pod',
     memberCount: selected.length,
     podMembers,
@@ -3781,6 +3755,8 @@ function HtmlViewer({
     [],
   );
   const [activeCommentTarget, setActiveCommentTarget] = useState<PreviewCommentSnapshot | null>(null);
+  const activeCommentTargetRef = useRef(activeCommentTarget);
+  activeCommentTargetRef.current = activeCommentTarget;
   const [hoveredCommentTarget, setHoveredCommentTarget] = useState<PreviewCommentSnapshot | null>(null);
   const [activePreviewCommentId, setActivePreviewCommentId] = useState<string | null>(null);
   const [liveCommentTargets, setLiveCommentTargets] = useState<Map<string, PreviewCommentSnapshot>>(() => new Map());
@@ -6090,6 +6066,26 @@ function HtmlViewer({
                 onRemoveQueuedNote={(index) =>
                   setQueuedBoardNotes((current) => current.filter((_, currentIndex) => currentIndex !== index))
                 }
+                onRemovePodMember={(elementId) => {
+                  const current = activeCommentTargetRef.current;
+                  if (!current) return;
+                  const nextMembers = (current.podMembers ?? []).filter((m) => m.elementId !== elementId);
+                  if (nextMembers.length === 0) {
+                    clearBoardComposer();
+                  } else {
+                    const aggregate = buildPodAggregateFields({ members: nextMembers });
+                    if (!aggregate) {
+                      clearBoardComposer();
+                      return;
+                    }
+                    setActiveCommentTarget({
+                      ...current,
+                      ...aggregate,
+                      podMembers: nextMembers,
+                      memberCount: nextMembers.length,
+                    });
+                  }
+                }}
                 onClose={clearBoardComposer}
                 onSaveComment={savePersistentComment}
                 onSendBatch={sendBoardBatch}
