@@ -136,9 +136,9 @@ export const fr: Dict = {
   'settings.reasoningPicker': 'Effort de raisonnement',
   'settings.modelPickerHint':
     'Récupéré depuis le CLI lorsqu\'il expose une commande `models`. « Par défaut » laisse le choix à la configuration du CLI ; « Personnalisé… » vous permet de saisir n\'importe quel identifiant de modèle accepté par le CLI.',
-  'settings.cliEnvTitle': 'Emplacements de configuration CLI',
+  'settings.cliEnvTitle': 'Proxy CLI et configuration',
   'settings.cliEnvHint':
-    'Définissez les dossiers de configuration non secrets pour les lancements de l’app empaquetée et la détection des agents.',
+    'Environnement facultatif par agent pour les lancements de l’app empaquetée, la détection et l’authentification du proxy local. Les secrets sont stockés dans la configuration locale de l’app et transmis uniquement à la CLI sélectionnée.',
   'settings.cliEnvClaudeConfigDir': 'Dossier de configuration Claude Code',
   'settings.cliEnvClaudeBaseUrl': 'URL de base du proxy Claude',
   'settings.cliEnvClaudeApiKey': 'Clé API du proxy Claude',
@@ -177,8 +177,8 @@ export const fr: Dict = {
   'settings.privacyConsentDecline': 'Pas maintenant',
   'settings.privacyMetrics': 'Mesures anonymes',
   'settings.privacyMetricsHint': 'Nombre d’exécutions, usage des tokens, taux d’erreur, durée. Aucun prompt ni donnée de projet.',
-  'settings.privacyContent': 'Contenu de conversation',
-  'settings.privacyContentHint': "Vos prompts et les réponses de l’assistant (tronqués à 8 Ko / 16 Ko). Les clés API, tokens, JWT, e-mails, IP et numéros de carte bancaire sont supprimés automatiquement avant l’envoi.",
+  'settings.privacyContent': 'Contenu de conversation et d’outils',
+  'settings.privacyContentHint': "Vos prompts, les réponses de l’assistant, les entrées d’outils et les sorties d’outils (tronqués avant l’envoi). Les clés API, tokens, JWT, e-mails, IP et numéros de carte bancaire sont supprimés automatiquement avant l’envoi.",
   'settings.privacyArtifacts': 'Manifeste des artefacts du projet',
   'settings.privacyArtifactsHint': 'Noms, types et tailles des fichiers générés. Le contenu des fichiers n’est jamais envoyé.',
   'settings.privacyInstallationId': 'ID anonyme',
