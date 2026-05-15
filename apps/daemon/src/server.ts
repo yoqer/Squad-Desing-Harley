@@ -703,6 +703,7 @@ export function resolveChatExtraAllowedDirs({
   skillsDir,
   designSystemsDir,
   linkedDirs = [],
+  adHocSkillDirs = [],
   codexGeneratedImagesDir,
   existsSync = fs.existsSync,
 }: {
@@ -710,17 +711,26 @@ export function resolveChatExtraAllowedDirs({
   skillsDir?: string | null;
   designSystemsDir?: string | null;
   linkedDirs?: Array<string | null | undefined>;
+  /**
+   * Ad-hoc (@-mention) skill directories. Always reachable regardless of
+   * agentId because the user explicitly summoned the skill for this turn;
+   * the Codex branch below would otherwise drop them along with the rest
+   * of `linkedDirs`, leaving user-installed ad-hoc skill side files
+   * unreadable on projectless Codex runs.
+   */
+  adHocSkillDirs?: Array<string | null | undefined>;
   codexGeneratedImagesDir?: string | null;
   existsSync?: (path: string) => boolean;
 }): string[] {
   const isCodex =
     typeof agentId === 'string' && agentId.trim().toLowerCase() === 'codex';
   const candidates = isCodex
-    ? [codexGeneratedImagesDir]
+    ? [codexGeneratedImagesDir, ...(Array.isArray(adHocSkillDirs) ? adHocSkillDirs : [])]
     : [
         skillsDir,
         designSystemsDir,
         ...(Array.isArray(linkedDirs) ? linkedDirs : []),
+        ...(Array.isArray(adHocSkillDirs) ? adHocSkillDirs : []),
       ];
   return Array.from(
     new Set(
@@ -3764,12 +3774,31 @@ export async function startServer({
     // name MUST be path.basename(dir) to match the preamble emitted by
     // withSkillRootPreamble() in skills.ts, which advertises
     // `.od-skills/${path.basename(dir)}/...` to the agent.
+    //
+    // `collectAdHocSkillDirs()` already dedupes by resolved dir, but
+    // basenames can still collide across roots (e.g. a bundled
+    // `skills/my-skill` and a user `.od/skills/my-skill` resolve to
+    // different dirs). Staging the same `.od-skills/<folder>/` slot
+    // twice would overwrite the first skill's side files mid-run, so
+    // track seen basenames here and warn-skip subsequent collisions.
+    // The skipped skill is still reachable via absolute paths from the
+    // preamble, just not via the cwd-relative alias.
     if (cwd && adHocSkillDirs.length > 0) {
-      for (const { dir } of adHocSkillDirs) {
+      const seenBasenames = new Set<string>();
+      if (activeSkillDir) seenBasenames.add(path.basename(activeSkillDir));
+      for (const { dir, id } of adHocSkillDirs) {
         if (dir === activeSkillDir) continue;
+        const folder = path.basename(dir);
+        if (seenBasenames.has(folder)) {
+          console.warn(
+            `[od] ad-hoc skill-stage skipped: \`@${id}\` collides with another staged skill at .od-skills/${folder}/; falling back to absolute paths`,
+          );
+          continue;
+        }
+        seenBasenames.add(folder);
         const result = await stageActiveSkill(
           cwd,
-          path.basename(dir),
+          folder,
           dir,
           (msg) => console.warn(msg),
         );
@@ -3804,7 +3833,14 @@ export async function startServer({
       agentId,
       skillsDir: SKILLS_DIR,
       designSystemsDir: DESIGN_SYSTEMS_DIR,
-      linkedDirs: [...linkedDirs, ...adHocSkillDirs.map((r) => r.dir)],
+      linkedDirs,
+      // Pass ad-hoc skill dirs through the dedicated channel so they
+      // remain reachable on Codex runs (whose branch in
+      // `resolveChatExtraAllowedDirs` drops `linkedDirs` entirely) and
+      // on projectless runs (where `cwd` is null, the stage loop above
+      // is skipped, and the agent must reach side files via absolute
+      // paths under `extraAllowedDirs`).
+      adHocSkillDirs: adHocSkillDirs.map((r) => r.dir),
       codexGeneratedImagesDir,
     });
     const codexImagegenOverride = resolveGrantedCodexImagegenOverride({

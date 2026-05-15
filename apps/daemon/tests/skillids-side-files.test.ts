@@ -237,6 +237,93 @@ describe('resolveAdHocSkillMode', () => {
   });
 });
 
+// Regression: ad-hoc skill side files must reach Codex runs (whose
+// `resolveChatExtraAllowedDirs` branch drops `linkedDirs` entirely)
+// and projectless runs (where the cwd-relative stage step is skipped),
+// or `@`-mentioning a skill on Codex / without a project would render
+// its assets/references/example.html unreadable. PR follow-up.
+describe('resolveChatExtraAllowedDirs ad-hoc skill bypass', () => {
+  it('includes ad-hoc skill dirs in the Codex allow-list even though linkedDirs is dropped', () => {
+    const dirs = resolveChatExtraAllowedDirs({
+      agentId: 'codex',
+      skillsDir: skillsRoot,
+      designSystemsDir: skillsRoot,
+      linkedDirs: [skillsRoot],
+      adHocSkillDirs: [path.join(skillsRoot, 'image-gen')],
+      codexGeneratedImagesDir: null,
+      existsSync: () => true,
+    });
+    // Codex branch drops skillsDir / designSystemsDir / linkedDirs.
+    expect(dirs).not.toContain(skillsRoot);
+    // ...but ad-hoc skill dirs survive because the user explicitly @-mentioned them.
+    expect(dirs).toContain(path.join(skillsRoot, 'image-gen'));
+  });
+
+  it('still includes ad-hoc skill dirs on non-Codex agents alongside skillsDir / linkedDirs', () => {
+    const adHoc = path.join(skillsRoot, 'image-gen');
+    const dirs = resolveChatExtraAllowedDirs({
+      agentId: 'claude',
+      skillsDir: skillsRoot,
+      designSystemsDir: null,
+      linkedDirs: [],
+      adHocSkillDirs: [adHoc],
+      codexGeneratedImagesDir: null,
+      existsSync: () => true,
+    });
+    expect(dirs).toContain(skillsRoot);
+    expect(dirs).toContain(adHoc);
+  });
+
+  it('dedupes ad-hoc skill dirs that also appear in linkedDirs', () => {
+    const adHoc = path.join(skillsRoot, 'image-gen');
+    const dirs = resolveChatExtraAllowedDirs({
+      agentId: 'claude',
+      skillsDir: null,
+      designSystemsDir: null,
+      linkedDirs: [adHoc],
+      adHocSkillDirs: [adHoc],
+      codexGeneratedImagesDir: null,
+      existsSync: () => true,
+    });
+    expect(dirs.filter((d) => d === adHoc)).toHaveLength(1);
+  });
+});
+
+// Regression: when two ad-hoc skills resolve to dirs with the same
+// basename (e.g. bundled skills/foo and user .od/skills/foo), staging
+// both into `.od-skills/foo/` would clobber the first skill's side
+// files mid-run. The full skillIds → resolved-dir chain happens at
+// `collectAdHocSkillDirs`, but the basename collision is a property
+// of the resolved list; this test pins that two distinct skill dirs
+// with the same basename both make it through resolution so the
+// downstream stage loop has the chance to detect and warn.
+describe('collectAdHocSkillDirs basename collisions', () => {
+  it('keeps two distinct skill dirs that share a basename', async () => {
+    // Build a second skills root with a folder that re-uses the same
+    // basename as one in the canonical root.
+    const altRoot = mkdtempSync(path.join(tmpdir(), 'od-skillids-collide-'));
+    try {
+      writeSkillWithSideFiles(altRoot, 'image-gen', '## Alt Image Gen');
+      const allSkills: SkillInfo[] = [
+        ...(await listSkills(skillsRoot)),
+        ...(await listSkills(altRoot)),
+      ];
+      // Both image-gen entries have id 'image-gen'; listSkills surfaces
+      // both with distinct dirs across the two roots. The first match
+      // wins under findSkillById, but the test's job is to confirm the
+      // collision shape — that two different resolved dirs can share a
+      // basename so the stage loop's seenBasenames guard is exercised.
+      const imageGenDirs = allSkills.filter((s) => s.id === 'image-gen').map((s) => s.dir);
+      expect(new Set(imageGenDirs).size).toBeGreaterThanOrEqual(2);
+      for (const dir of imageGenDirs) {
+        expect(path.basename(dir)).toBe('image-gen');
+      }
+    } finally {
+      rmSync(altRoot, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('ad-hoc skill side files on disk', () => {
   it('each resolved dir contains the expected side files', async () => {
     const allSkills = await listSkills(skillsRoot);
