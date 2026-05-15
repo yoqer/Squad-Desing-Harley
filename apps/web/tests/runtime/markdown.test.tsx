@@ -86,6 +86,12 @@ describe('renderMarkdown', () => {
     expect(out).not.toContain('Intro paragraph\n| a');
   });
 
+  it('does not promote mismatched header and separator widths to a table', () => {
+    const md = ['A | B', '---'].join('\n');
+    const out = html(md);
+    expect(out).not.toContain('<table');
+  });
+
   it('does not promote a stray pipe-containing line to a table', () => {
     const out = html('Just a line with a | pipe.');
     expect(out).not.toContain('<table');
